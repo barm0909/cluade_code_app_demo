@@ -9,6 +9,7 @@ import {
   formatLedgerDateTime,
   ledgerTotals,
   transactionDirection,
+  transactionOperator,
 } from './useInventory';
 import type { LedgerFilter, StockTransaction, TransactionType, Warehouse } from './useInventory';
 
@@ -44,7 +45,7 @@ export function LedgerView({ ledger, warehouses }: Props) {
       <div className="controls ledger-controls">
         <input
           className="search-input"
-          placeholder="商品名・SKU・ロットNoで検索..."
+          placeholder="商品名・SKU・ロットNo・操作者で検索..."
           value={filter.keyword}
           onChange={e => set('keyword', e.target.value)}
         />
@@ -96,6 +97,7 @@ export function LedgerView({ ledger, warehouses }: Props) {
               <th style={{ textAlign: 'right' }}>数量</th>
               <th>倉庫</th>
               <th>備考</th>
+              <th>操作者</th>
             </tr>
           </thead>
           <tbody>
@@ -123,6 +125,7 @@ export function LedgerView({ ledger, warehouses }: Props) {
                     : whName(txn.toWarehouseId ?? txn.fromWarehouseId)}
                 </td>
                 <td style={{ color: '#888', fontSize: '0.85rem' }}>{txn.note}</td>
+                <td className="ledger-operator" title={transactionOperator(txn) || '操作者の記録がありません'}>{transactionOperator(txn) || '—'}</td>
               </tr>
               );
             })}

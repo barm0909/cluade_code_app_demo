@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useSyncExternalStore } from 'react';
+import { useState, useEffect, useCallback, useRef, useSyncExternalStore } from 'react';
 import { SaveQueue, postChanges } from './saveQueue';
 import type { Revisions, SaveStatus, SliceName } from './saveQueue';
 
@@ -171,6 +171,17 @@ export interface StockTransaction {
    * 商品の税率はあとから変えられるので、売上の消費税が過去にさかのぼって変わらないようその場で写し取る。
    */
   taxRate?: TaxRate;
+  /**
+   * 記録した人 (Cloudflare Access でログインした人のメールアドレス)。サーバーが認証ヘッダーから
+   * 記録するもので、ここに入れた値は保存されない (画面にすぐ出すため、記録した端末でも同じ値を入れておく)。
+   * 操作者の記録を入れる前の行や、ローカル開発 (Access を通らない) の行は持たない。
+   */
+  createdBy?: string;
+}
+
+/** 帳票の「操作者」欄に出す文字列。記録がなければ空文字 */
+export function transactionOperator(txn: StockTransaction): string {
+  return txn.createdBy ?? '';
 }
 
 // 入荷予定 (発注済み・入荷待ちの在庫)。実際の在庫はまだ持たず、入荷して初めてロットになる。
@@ -277,7 +288,8 @@ export function formatLedgerDateTime(iso: string): string {
 export function filterLedger(txns: StockTransaction[], filter: LedgerFilter): StockTransaction[] {
   const q = filter.keyword.trim().toLowerCase();
   return txns.filter(t => {
-    if (q && !(t.productName.toLowerCase().includes(q) || t.productSku.toLowerCase().includes(q) || t.lotNo.toLowerCase().includes(q))) return false;
+    if (q && !(t.productName.toLowerCase().includes(q) || t.productSku.toLowerCase().includes(q) || t.lotNo.toLowerCase().includes(q)
+      || transactionOperator(t).toLowerCase().includes(q))) return false;
     if (filter.from || filter.to) {
       const day = localDateKey(t.date);
       if (filter.from && day < filter.from) return false;
@@ -547,6 +559,7 @@ interface ServerState {
   salesDocumentItems?: SalesDocumentItem[]; // 納品書・請求書の発行履歴も同様
   paymentItems?: PaymentItem[]; // 入金も同様 (未導入のサーバーからは返ってこない)
   revs?: Revisions; // 各レコードの版番号 (同時編集の衝突検知用。未導入のサーバーからは返ってこない = 検知しない)
+  actor?: string | null; // 今ログインしている人 (Cloudflare Access のメールアドレス)。Access を通らなければ null
 }
 
 async function fetchState(): Promise<ServerState | null> {
@@ -879,7 +892,7 @@ function csvCell(value: string | number): string {
 
 export function ledgerCsv(txns: StockTransaction[], warehouses: Warehouse[]): string {
   const whName = (id?: string) => id ? (warehouses.find(w => w.id === id)?.name ?? id) : '';
-  const header = '日時,区分,商品名,SKU,ロットNo,数量,移動元倉庫,移動先倉庫,備考';
+  const header = '日時,区分,商品名,SKU,ロットNo,数量,移動元倉庫,移動先倉庫,備考,操作者';
   const rows = txns.map(t => [
     formatLedgerDateTime(t.date),
     t.type,
@@ -890,6 +903,7 @@ export function ledgerCsv(txns: StockTransaction[], warehouses: Warehouse[]): st
     whName(t.fromWarehouseId),
     whName(t.toWarehouseId),
     t.note,
+    transactionOperator(t),
   ].map(csvCell).join(','));
   return [header, ...rows].join('\n');
 }
@@ -4555,7 +4569,7 @@ export function lotTraceCandidates(products: Product[], ledger: StockTransaction
 /** 追跡結果の CSV。回収報告の資料にそのまま添えられるよう、残数の推移も列に持たせる */
 export function lotTraceCsv(trace: LotTrace, warehouses: Warehouse[]): string {
   const whName = (id?: string) => id ? (warehouses.find(w => w.id === id)?.name ?? id) : '';
-  const header = '日時,区分,商品名,SKU,ロットNo,数量,移動元倉庫,移動先倉庫,残数,備考';
+  const header = '日時,区分,商品名,SKU,ロットNo,数量,移動元倉庫,移動先倉庫,残数,備考,操作者';
   const rows = trace.events.map(e => [
     formatLedgerDateTime(e.txn.date),
     e.txn.type,
@@ -4567,6 +4581,7 @@ export function lotTraceCsv(trace: LotTrace, warehouses: Warehouse[]): string {
     whName(e.txn.toWarehouseId),
     e.balance,
     e.txn.note,
+    transactionOperator(e.txn),
   ].map(csvCell).join(','));
   return [header, ...rows].join('\n');
 }
@@ -4976,6 +4991,10 @@ export function useInventory() {
   const [salesOrders, setSalesOrders] = useState<SalesOrder[]>(SAMPLE_SALES_ORDERS);
   const [salesDocumentItems, setSalesDocumentItems] = useState<SalesDocumentItem[]>([]);
   const [paymentItems, setPaymentItems] = useState<PaymentItem[]>([]);
+  // 今の操作者。帳票の行を記録した端末の画面にもすぐ出すため、新しい行に入れておく
+  // (保存される値はサーバーが認証ヘッダーから決めるので、ここは表示用)。分からなければ空文字
+  const [actor, setActor] = useState('');
+  const actorRef = useRef('');
 
   // マウント時に D1 の内容で状態を上書きする (サーバー側が常に正)
   useEffect(() => {
@@ -5025,6 +5044,8 @@ export function useInventory() {
       setSalesOrders(state.salesOrders ?? []);
       setSalesDocumentItems(state.salesDocumentItems ?? []);
       setPaymentItems(state.paymentItems ?? []);
+      actorRef.current = state.actor ?? '';
+      setActor(state.actor ?? '');
     });
     return () => { cancelled = true; };
   }, []);
@@ -5051,7 +5072,8 @@ export function useInventory() {
     if (txns.length === 0) return;
     setLedger(prev => {
       const date = new Date().toISOString();
-      const created = txns.map(t => ({ ...t, id: crypto.randomUUID(), date }));
+      const createdBy = actorRef.current;
+      const created = txns.map(t => ({ ...t, id: crypto.randomUUID(), date, ...(createdBy ? { createdBy } : {}) }));
       const next = [...created, ...prev];
       saveLedger(next);
       return next;
@@ -6078,5 +6100,5 @@ export function useInventory() {
     });
   }, []);
 
-  return { products, addProduct, updateProduct, deleteProduct, addLot, updateLot, deleteLot, adjustLotQuantity, shipFefo, disposeLots, exportCsv, exportExcel, importExcel, resetToSample, ledger, warehouses, addWarehouse, updateWarehouse, deleteWarehouse, moveLot, categories, addCategory, updateCategory, deleteCategory, applyStocktake, applyMinQuantities, inboundPlans, addInboundPlan, addInboundPlans, updateInboundPlan, cancelInboundPlan, deleteInboundPlan, receiveInboundPlan, suppliers, addSupplier, updateSupplier, deleteSupplier, purchaseOrderPrints, printPurchaseOrder, customers, addCustomer, updateCustomer, deleteCustomer, recordSale, salesOrders, addSalesOrder, updateSalesOrder, cancelSalesOrder, deleteSalesOrder, shipSalesOrder, salesDocumentItems, issueSalesDocument, issueSalesDocuments, deleteSalesDocument, returnSale, returnToSupplier, paymentItems, recordPayment, deletePayment, saveStatus, retrySave, reloadLatest };
+  return { products, addProduct, updateProduct, deleteProduct, addLot, updateLot, deleteLot, adjustLotQuantity, shipFefo, disposeLots, exportCsv, exportExcel, importExcel, resetToSample, ledger, warehouses, addWarehouse, updateWarehouse, deleteWarehouse, moveLot, categories, addCategory, updateCategory, deleteCategory, applyStocktake, applyMinQuantities, inboundPlans, addInboundPlan, addInboundPlans, updateInboundPlan, cancelInboundPlan, deleteInboundPlan, receiveInboundPlan, suppliers, addSupplier, updateSupplier, deleteSupplier, purchaseOrderPrints, printPurchaseOrder, customers, addCustomer, updateCustomer, deleteCustomer, recordSale, salesOrders, addSalesOrder, updateSalesOrder, cancelSalesOrder, deleteSalesOrder, shipSalesOrder, salesDocumentItems, issueSalesDocument, issueSalesDocuments, deleteSalesDocument, returnSale, returnToSupplier, paymentItems, recordPayment, deletePayment, saveStatus, retrySave, reloadLatest, actor };
 }

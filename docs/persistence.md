@@ -79,10 +79,33 @@ Worker がテーブルを全削除→全挿入していた。次の問題があ�
 - 限界: 通信エラーで応答だけ失われた（実は書けていた）変更を自動再送すると、自分の変更と衝突して `conflict` になる。
   読み込み直せば正しい内容になるので、そのままにしている。ほかの端末の変更を画面に自動で反映する仕組み（ポーリング等）はない
 
+## 操作者の記録
+
+マイグレーションは `0019_operators.sql`。「誰がこの出庫を入れたか」を後から追えるようにする。
+
+- `rev` を持つ全テーブル（= `lots` 以外）に `created_by` / `updated_by`（TEXT、NULL 可）を足した。値は
+  Cloudflare Access でログインした人のメールアドレス
+- **値はブラウザから受け取らない**。Worker が `Cf-Access-Authenticated-User-Email` ヘッダーを読み（`requestActor`）、
+  `upsertSql` の末尾2列に入れる（`rowValues`）。レコードに `createdBy` が入っていても無視する（自己申告になるため）
+- `created_by` は INSERT のときだけ入り、`ON CONFLICT ... DO UPDATE` では変えない。`updated_by` は書くたびに上書き。
+  ロットは商品と丸ごと書き直すので、商品の `updated_by` が兼ねる（`rev` と同じ割り切り）
+- ヘッダーがない（`wrangler dev` のローカル開発など Access を通らない）ときは NULL = 記録なし。既存の行も NULL のまま
+- 画面に出すのは今のところ **入出庫帳票の記録した人だけ**: `GET /api/state` が帳票の行に `createdBy` を付け、
+  今の操作者を `actor` で返す。フロントは `useInventory` の `actor` に持ち、`addTransactions` で新しい行に
+  `createdBy` を入れる（記録した端末の画面にすぐ出すための表示用。保存される値はサーバーが決める）。
+  入出庫帳票の「操作者」列・検索・CSV、ロット追跡のカードと CSV、ヘッダーのメールアドレスに出る
+  （`transactionOperator`）。ほかのテーブルの `created_by` / `updated_by` は `npm run db:query` などで SQL から見る
+- 限界: Worker はヘッダーをそのまま信じる。本番は Access の後ろにあり Access がヘッダーを付けるが、
+  より厳密にするなら `Cf-Access-Jwt-Assertion`（JWT）をチームの公開鍵と AUD で検証する
+- 列は NULL 可で既定値もないので、マイグレーションを先に当てても旧 Worker はそのまま動く（本番は **マージ前に** `db:migrate:remote`）
+
 ## テスト
 
 - `src/test/saveQueue.test.ts` … `diffRecords` / `mergeChangeSets`、`SaveQueue`（読み込み前は送らない、同じタイミングの保存を1回に、
   送信中の変更は次へ、自動再送、error と retry、400 は再送しない、衝突検知の base / rev の受け渡し、409 で conflict・再送しない・discardAndReload）、`postChanges` の 409、`useInventory` との結合（出庫が商品1件 + 帳票の新しい行だけの1リクエストになる、オフライン、一時的な失敗からの回復、別の端末が同じ商品を変えていたら出庫も帳票も書かない、別の商品なら保存できる）
 - `src/test/SaveStatus.test.tsx` … 帯とヘッダーの表示（衝突の帯と「最新の内容を読み込む」を含む）
-- `src/test/mockApi.ts` … `POST /api/changes` を Worker と同じ意味で適用する偽サーバー。`requests`（受け取った変更）、`failNext`（わざと失敗させる回数）、`revs` と `editElsewhere`（別の端末の変更を再現して rev を上げる。Worker と同じ規則で 409 を返す）を持つ
-- Worker の SQL はローカル D1（wrangler dev）で、全スライスの追加・更新・削除、UNIQUE 違反でのロールバック、400 を確認した。衝突検知も、正しい base での更新、古い base での更新（409・同じリクエストの帳票も書かれない）、新しい行、削除（古い base は 409、消えた行の削除は通す）、消えた行の更新（409）、base なし（従来どおり）、不正な base（400）を確認した（自動テストはない）
+- `src/test/useInventory.test.ts`「操作者の記録」… `actor` を受け取り新しい帳票の行に `createdBy` が入りサーバーにも残る、操作者が分からなければ入れない。
+  `src/test/ledger.test.ts` / `LedgerView.test.tsx` / `lotTrace.test.ts` … 操作者の列・検索・CSV
+- `src/test/mockApi.ts` … `POST /api/changes` を Worker と同じ意味で適用する偽サーバー。`stubApi(initial, { actor })` で操作者を決めると、`GET /api/state` の `actor` で返し、帳票の行の `createdBy` を Worker と同じ規則（送られた値は無視、新しい行だけ記録）で付ける。`requests`（受け取った変更）、`failNext`（わざと失敗させる回数）、`revs` と `editElsewhere`（別の端末の変更を再現して rev を上げる。Worker と同じ規則で 409 を返す）を持つ
+- Worker の SQL はローカル D1（wrangler dev）で、全スライスの追加・更新・削除、UNIQUE 違反でのロールバック、400 を確認した。衝突検知も、正しい base での更新、古い base での更新（409・同じリクエストの帳票も書かれない）、新しい行、削除（古い base は 409、消えた行の削除は通す）、消えた行の更新（409）、base なし（従来どおり）、不正な base（400）を確認した（自動テストはない）。
+  操作者の記録も、ヘッダーの人が `created_by` / `updated_by` に入ること、ブラウザが送った `createdBy` を無視すること、別の人が更新しても `created_by` が変わらず `updated_by` だけ変わること、ヘッダーなしなら NULL、商品の更新で `updated_by` が入ることを確認した

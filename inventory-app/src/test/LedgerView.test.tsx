@@ -15,7 +15,7 @@ const at = (local: string) => new Date(local).toISOString();
 const LEDGER: StockTransaction[] = [
   { id: 't1', date: at('2026-06-28T10:00:00'), type: '入荷', productId: 'p1', productName: '牛乳', productSku: 'ML-001', lotNo: '20260701', quantity: 10, note: 'ロット追加', toWarehouseId: 'wh-sales' },
   { id: 't2', date: at('2026-06-27T09:00:00'), type: '売上出庫', productId: 'p1', productName: '牛乳', productSku: 'ML-001', lotNo: '20260701', quantity: 3, note: '', fromWarehouseId: 'wh-sales' },
-  { id: 't3', date: at('2026-06-25T08:00:00'), type: '廃棄', productId: 'p2', productName: '食パン', productSku: 'BR-001', lotNo: '20260625', quantity: 2, note: '', fromWarehouseId: 'wh-hold' },
+  { id: 't3', date: at('2026-06-25T08:00:00'), type: '廃棄', productId: 'p2', productName: '食パン', productSku: 'BR-001', lotNo: '20260625', quantity: 2, note: '', fromWarehouseId: 'wh-hold', createdBy: 'tanaka@example.com' },
 ];
 
 const rowCount = () => within(screen.getByRole('table')).getAllByRole('row').length - 1; // ヘッダー行を除く
@@ -36,7 +36,7 @@ describe('LedgerView — 絞り込み', () => {
   it('キーワードで絞り込める', async () => {
     const user = userEvent.setup();
     render(<LedgerView ledger={LEDGER} warehouses={WAREHOUSES} />);
-    await user.type(screen.getByPlaceholderText(/商品名・SKU・ロットNoで検索/), 'BR-001');
+    await user.type(screen.getByPlaceholderText(/商品名・SKU・ロットNo・操作者で検索/), 'BR-001');
     expect(rowCount()).toBe(1);
     expect(screen.getByText('食パン')).toBeInTheDocument();
   });
@@ -80,7 +80,7 @@ describe('LedgerView — 絞り込み', () => {
   it('一致する記録がないときはテーブルの代わりに案内文を出す', async () => {
     const user = userEvent.setup();
     render(<LedgerView ledger={LEDGER} warehouses={WAREHOUSES} />);
-    await user.type(screen.getByPlaceholderText(/商品名・SKU・ロットNoで検索/), 'チーズ');
+    await user.type(screen.getByPlaceholderText(/商品名・SKU・ロットNo・操作者で検索/), 'チーズ');
     expect(screen.queryByRole('table')).not.toBeInTheDocument();
     expect(screen.getByText('条件に一致する記録がありません。')).toBeInTheDocument();
   });
@@ -126,7 +126,7 @@ describe('LedgerView — CSVエクスポート', () => {
   it('絞り込み結果が0件のときは押せない', async () => {
     const user = userEvent.setup();
     render(<LedgerView ledger={LEDGER} warehouses={WAREHOUSES} />);
-    await user.type(screen.getByPlaceholderText(/商品名・SKU・ロットNoで検索/), 'チーズ');
+    await user.type(screen.getByPlaceholderText(/商品名・SKU・ロットNo・操作者で検索/), 'チーズ');
     expect(screen.getByRole('button', { name: csvExportLabel('ledger') })).toBeDisabled();
   });
 
@@ -141,5 +141,22 @@ describe('LedgerView — CSVエクスポート', () => {
     expect(text.split('\n')).toHaveLength(2); // ヘッダー + 廃棄1件
     expect(text).toContain('BR-001');
     expect(text).not.toContain('ML-001');
+  });
+});
+
+describe('LedgerView — 操作者', () => {
+  it('記録した人を操作者の列に出し、記録のない行は「—」にする', () => {
+    render(<LedgerView ledger={LEDGER} warehouses={WAREHOUSES} />);
+    expect(screen.getByRole('columnheader', { name: '操作者' })).toBeInTheDocument();
+    const rows = within(screen.getByRole('table')).getAllByRole('row').slice(1);
+    expect(within(rows[2]).getByText('tanaka@example.com')).toBeInTheDocument();
+    expect(within(rows[0]).getByText('—')).toBeInTheDocument();
+  });
+
+  it('操作者のメールアドレスでも絞り込める', async () => {
+    const user = userEvent.setup();
+    render(<LedgerView ledger={LEDGER} warehouses={WAREHOUSES} />);
+    await user.type(screen.getByPlaceholderText(/操作者で検索/), 'tanaka');
+    expect(rowCount()).toBe(1);
   });
 });
