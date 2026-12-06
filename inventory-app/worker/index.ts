@@ -2,7 +2,8 @@
 // ローカル開発 (wrangler dev) では .wrangler/state のローカルD1、デプロイ後はリモートD1 に同じコードで接続される
 //
 // API 設計:
-//   GET  /api/state   → 全データ (products, warehouses, categories, ledger, inboundPlans, suppliers, customers, …) をまとめて返す
+//   GET  /api/state   → 全データ (products, warehouses, categories, ledger, inboundPlans, suppliers, customers, …) と
+//                       今の操作者 (actor: Cloudflare Access のメールアドレス。なければ null) をまとめて返す
 //   POST /api/changes → 変わったレコードだけを { [スライス名]: { upsert: [...], delete: [id...] } } で受け取り、
 //                       1トランザクションで書く (差分保存。スライス名はフロントの persist() と同じ)
 
@@ -95,6 +96,7 @@ interface StockTransaction {
   costUnitPrice?: number; // 売上出庫したロットの原価 (粗利の計算に使う)
   taxRate?: number; // 売上出庫した時点の消費税率 (%)
   returnOfTxnId?: string; // 返品 (売上返品・仕入返品) の元取引の id
+  createdBy?: string; // 記録した人 (Cloudflare Access のメールアドレス)。読み込み時だけ付け、保存時は無視する
 }
 
 interface InboundPlan {
@@ -393,15 +395,16 @@ interface TransactionRow {
   cost_unit_price: number | null;
   tax_rate: number | null;
   return_of_txn_id: string | null;
+  created_by: string | null;
 }
 
-async function readState(db: D1Database) {
+async function readState(db: D1Database, actor: string | null) {
   const [productsRes, lotsRes, warehousesRes, categoriesRes, txnsRes, plansRes, suppliersRes, poPrintsRes, customersRes, salesOrdersRes, salesDocsRes, paymentsRes, ...revResults] = await db.batch([
     db.prepare('SELECT id, name, sku, jan_code, category_id, min_quantity, price, cost_price, tax_rate, kind, updated_at FROM products'),
     db.prepare('SELECT id, product_id, lot_no, expiry_date, quantity, warehouse_id, unit_price FROM lots'),
     db.prepare('SELECT id, name, color FROM warehouses'),
     db.prepare('SELECT id, name FROM categories'),
-    db.prepare('SELECT id, date, type, product_id, product_name, product_sku, lot_no, quantity, note, from_warehouse_id, to_warehouse_id, unit_price, supplier_id, customer_id, cost_unit_price, tax_rate, return_of_txn_id FROM stock_transactions ORDER BY date DESC'),
+    db.prepare('SELECT id, date, type, product_id, product_name, product_sku, lot_no, quantity, note, from_warehouse_id, to_warehouse_id, unit_price, supplier_id, customer_id, cost_unit_price, tax_rate, return_of_txn_id, created_by FROM stock_transactions ORDER BY date DESC'),
     db.prepare('SELECT id, product_id, expected_date, quantity, received_quantity, warehouse_id, lot_no, expiry_date, supplier, supplier_id, unit_price, note, canceled_at, printed_at, created_at, updated_at FROM inbound_plans ORDER BY expected_date'),
     db.prepare('SELECT id, name, code, contact, phone, email, address, lead_time_days, note, active FROM suppliers ORDER BY name'),
     db.prepare('SELECT id, print_group_id, printed_at, supplier_id, supplier_name, supplier_address, supplier_contact, supplier_phone, order_date, sender_name, sender_address, sender_phone, sender_contact, inbound_plan_id, product_name, product_sku, expected_date, quantity, unit_price, amount FROM purchase_order_prints ORDER BY printed_at DESC'),
@@ -467,6 +470,7 @@ async function readState(db: D1Database) {
     ...(r.cost_unit_price != null ? { costUnitPrice: r.cost_unit_price } : {}),
     ...(r.tax_rate != null ? { taxRate: r.tax_rate } : {}),
     ...(r.return_of_txn_id != null ? { returnOfTxnId: r.return_of_txn_id } : {}),
+    ...(r.created_by != null ? { createdBy: r.created_by } : {}),
   }));
 
   const inboundPlans: InboundPlan[] = (plansRes.results as unknown as InboundPlanRow[]).map(r => ({
@@ -604,7 +608,7 @@ async function readState(db: D1Database) {
     createdAt: r.created_at,
   }));
 
-  return { products, warehouses, categories, ledger, inboundPlans, suppliers, purchaseOrderPrints, customers, salesOrders, salesDocumentItems, paymentItems, revs };
+  return { products, warehouses, categories, ledger, inboundPlans, suppliers, purchaseOrderPrints, customers, salesOrders, salesDocumentItems, paymentItems, revs, actor };
 }
 
 // ---- 保存: POST /api/changes (差分保存) ----
@@ -625,13 +629,33 @@ interface TableDef<T> {
 
 /**
  * 追加・更新の SQL。versioned (rev を持つテーブル) なら、更新のたびに rev を +1 し (新しい行は既定の 0)、
- * 書いた後の rev を RETURNING で返す (フロントが次の送信の base にする)
+ * 書いた後の rev を RETURNING で返す (フロントが次の送信の base にする)。
+ * versioned のテーブルは操作者も持つ: 末尾の2つの ? が created_by / updated_by (bindRow で操作者を足す)。
+ * created_by は新しい行のときだけ入り、更新では元の値を残す
  */
 function upsertSql<T>(def: TableDef<T>, versioned = true): string {
+  const columns = versioned ? [...def.columns, 'created_by', 'updated_by'] : def.columns;
   const updates = def.columns.slice(1).map(c => `${c} = excluded.${c}`);
-  if (versioned) updates.push(`rev = ${def.table}.rev + 1`);
-  return `INSERT INTO ${def.table} (${def.columns.join(', ')}) VALUES (${def.columns.map(() => '?').join(', ')}) `
+  if (versioned) updates.push('updated_by = excluded.updated_by', `rev = ${def.table}.rev + 1`);
+  return `INSERT INTO ${def.table} (${columns.join(', ')}) VALUES (${columns.map(() => '?').join(', ')}) `
     + `ON CONFLICT(id) DO UPDATE SET ${updates.join(', ')}${versioned ? ' RETURNING id, rev' : ''}`;
+}
+
+/** versioned のテーブルの1行分の値 (列の値 + created_by + updated_by) */
+function rowValues<T>(def: TableDef<T>, row: T, actor: string | null): unknown[] {
+  return [...def.values(row), actor, actor];
+}
+
+/**
+ * 操作者 = Cloudflare Access がログインした人のメールアドレスとして付けるヘッダー。
+ * ブラウザが送ってきたレコードの createdBy などは使わない (自己申告になるため)。
+ * Access を通らない環境 (wrangler dev のローカル開発) ではヘッダーがないので null = 記録なし
+ */
+const ACCESS_EMAIL_HEADER = 'Cf-Access-Authenticated-User-Email';
+
+function requestActor(request: Request): string | null {
+  const email = request.headers.get(ACCESS_EMAIL_HEADER)?.trim();
+  return email ? email.slice(0, 254) : null;
 }
 
 const PRODUCTS: TableDef<Product> = {
@@ -822,7 +846,7 @@ interface ChangePlan {
   returning: { index: number; slice: string }[];
 }
 
-function changeStatements(db: D1Database, changes: ChangeSet): ChangePlan {
+function changeStatements(db: D1Database, changes: ChangeSet, actor: string | null): ChangePlan {
   const stmts: D1PreparedStatement[] = [];
   const returning: { index: number; slice: string }[] = [];
   const push = (stmt: D1PreparedStatement, slice?: string) => {
@@ -852,7 +876,7 @@ function changeStatements(db: D1Database, changes: ChangeSet): ChangePlan {
     if (rows.length === 0) return;
     const def = SIMPLE_TABLES[slice];
     const stmt = db.prepare(upsertSql(def));
-    for (const row of rows) push(stmt.bind(...def.values(row)), slice);
+    for (const row of rows) push(stmt.bind(...rowValues(def, row, actor)), slice);
   };
   UPSERT_PARENTS.forEach(upsertAll);
   const products = (changes.products?.upsert ?? []) as Product[];
@@ -861,7 +885,7 @@ function changeStatements(db: D1Database, changes: ChangeSet): ChangePlan {
     const insertLot = db.prepare(upsertSql(LOTS, false));
     for (const p of products) {
       // 商品のロットは商品ごと丸ごと書き直す (減ったロット・空にしたロットの削除も兼ねる)
-      push(upsertProduct.bind(...PRODUCTS.values(p)), 'products');
+      push(upsertProduct.bind(...rowValues(PRODUCTS, p, actor)), 'products');
       push(deleteLotsOf.bind(p.id));
       for (const l of p.lots ?? []) push(insertLot.bind(...LOTS.values({ ...l, productId: p.id })));
     }
@@ -879,14 +903,14 @@ function changeStatements(db: D1Database, changes: ChangeSet): ChangePlan {
 async function handleApi(request: Request, env: Env, url: URL): Promise<Response> {
   try {
     if (request.method === 'GET' && url.pathname === '/api/state') {
-      return Response.json(await readState(env.DB));
+      return Response.json(await readState(env.DB, requestActor(request)));
     }
     if (request.method === 'POST' && url.pathname === '/api/changes') {
       const body = await request.json();
       const error = changeSetError(body);
       if (error) return Response.json({ error }, { status: 400 });
       const changes = body as ChangeSet;
-      const { stmts, returning } = changeStatements(env.DB, changes);
+      const { stmts, returning } = changeStatements(env.DB, changes, requestActor(request));
       const revs: Record<string, Record<string, number>> = {};
       if (stmts.length > 0) {
         let results: D1Result[];

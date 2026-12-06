@@ -228,7 +228,7 @@ describe('lotTraceCsv', () => {
   it('ヘッダーと履歴を古い順に出力し、倉庫は名前に解決する', () => {
     const csv = lotTraceCsv(traceLot(LEDGER, '20260701', { productId: 'p1' }), WAREHOUSES);
     const lines = csv.split('\n');
-    expect(lines[0]).toBe('日時,区分,商品名,SKU,ロットNo,数量,移動元倉庫,移動先倉庫,残数,備考');
+    expect(lines[0]).toBe('日時,区分,商品名,SKU,ロットNo,数量,移動元倉庫,移動先倉庫,残数,備考,操作者');
     expect(lines).toHaveLength(5);
     expect(lines[1]).toContain('入荷,牛乳,ML-001,20260701,20,,販売倉庫,20,ロット追加');
     expect(lines[3]).toContain('売上出庫,牛乳,ML-001,20260701,-8,販売倉庫,,12,FEFO出庫');

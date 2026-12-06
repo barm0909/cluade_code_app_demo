@@ -33,7 +33,7 @@ const LEDGER: StockTransaction[] = [
   txn({ id: 't1', date: at('2026-06-28T10:00:00'), type: '入荷', quantity: 10, toWarehouseId: 'wh-sales', note: 'ロット追加' }),
   txn({ id: 't2', date: at('2026-06-27T09:00:00'), type: '売上出庫', quantity: 3, fromWarehouseId: 'wh-sales' }),
   txn({ id: 't3', date: at('2026-06-26T23:30:00'), type: '移動', quantity: 5, fromWarehouseId: 'wh-sales', toWarehouseId: 'wh-hold', note: '倉庫移動' }),
-  txn({ id: 't4', date: at('2026-06-25T08:00:00'), type: '廃棄', quantity: 2, productName: '食パン', productSku: 'BR-001', lotNo: '20260625', fromWarehouseId: 'wh-hold' }),
+  txn({ id: 't4', date: at('2026-06-25T08:00:00'), type: '廃棄', quantity: 2, productName: '食パン', productSku: 'BR-001', lotNo: '20260625', fromWarehouseId: 'wh-hold', createdBy: 'Tanaka@example.com' }),
 ];
 
 const withFilter = (over: Partial<LedgerFilter>): LedgerFilter => ({ ...EMPTY_LEDGER_FILTER, ...over });
@@ -55,6 +55,10 @@ describe('filterLedger', () => {
     expect(ids(filterLedger(LEDGER, withFilter({ keyword: '食パン' })))).toEqual(['t4']);
     expect(ids(filterLedger(LEDGER, withFilter({ keyword: 'ml-001' })))).toEqual(['t1', 't2', 't3']);
     expect(ids(filterLedger(LEDGER, withFilter({ keyword: '20260625' })))).toEqual(['t4']);
+  });
+
+  it('キーワードで操作者 (記録した人のメールアドレス) も大文字小文字を区別せずに絞る', () => {
+    expect(ids(filterLedger(LEDGER, withFilter({ keyword: 'tanaka@' })))).toEqual(['t4']);
   });
 
   it('キーワードの前後の空白は無視される', () => {
@@ -117,8 +121,14 @@ describe('signedQuantity / ledgerTotals', () => {
 describe('ledgerCsv', () => {
   it('1行目がヘッダー行になっている', () => {
     const lines = ledgerCsv(LEDGER, WAREHOUSES).split('\n');
-    expect(lines[0]).toBe('日時,区分,商品名,SKU,ロットNo,数量,移動元倉庫,移動先倉庫,備考');
+    expect(lines[0]).toBe('日時,区分,商品名,SKU,ロットNo,数量,移動元倉庫,移動先倉庫,備考,操作者');
     expect(lines).toHaveLength(5);
+  });
+
+  it('最後の列に操作者を出し、記録のない行は空欄にする', () => {
+    const lines = ledgerCsv(LEDGER, WAREHOUSES).split('\n');
+    expect(lines[4].split(',').at(-1)).toBe('Tanaka@example.com');
+    expect(lines[1].split(',').at(-1)).toBe('');
   });
 
   it('倉庫idが倉庫名に解決される', () => {

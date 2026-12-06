@@ -7,6 +7,7 @@ import {
   lotStockRows,
   lotTraceCandidates,
   traceLot,
+  transactionOperator,
 } from './useInventory';
 import type {
   LotTraceBreakdown,
@@ -196,6 +197,7 @@ export function LotTraceView({ products, warehouses, ledger, target, onTargetCha
                           </span>
                         )}
                         {txn.note && <span className="trace-note">{txn.note}</span>}
+                        {transactionOperator(txn) && <span className="trace-operator" title="記録した人">{transactionOperator(txn)}</span>}
                       </div>
                     </div>
                   </li>

@@ -16,6 +16,8 @@ body {
 }
 .header h1 { font-size: 1.4rem; font-weight: 700; }
 .header-actions { display: flex; gap: 10px; }
+.header-actor { margin-right: 12px; font-size: 0.8rem; color: #c5cbe8; max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ledger-operator { font-size: 0.8rem; color: #666; max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .btn-primary {
   background: #4f6ef7; color: white; border: none;
@@ -515,6 +517,7 @@ tr:hover td { background: #fafbff; }
 .trace-warehouses { display: inline-flex; align-items: center; gap: 6px; }
 .trace-arrow { color: #aaa; font-size: 0.85rem; }
 .trace-note { color: #888; font-size: 0.82rem; }
+.trace-operator { color: #888; font-size: 0.78rem; margin-left: auto; }
 
 @media (max-width: 720px) {
   .trace-balance { margin-left: 0; }

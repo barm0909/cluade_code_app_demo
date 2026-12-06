@@ -379,6 +379,40 @@ describe('useInventory — ledger（入出庫記録）', () => {
   });
 });
 
+describe('useInventory — 操作者の記録', () => {
+  it('サーバーが返した操作者を actor に持ち、新しい帳票の行に記録した人として入れる', async () => {
+    const server = stubApi({}, { actor: 'tanaka@example.com' });
+    const { result } = renderHook(() => useInventory());
+    await waitFor(() => expect(result.current.actor).toBe('tanaka@example.com'));
+
+    act(() => {
+      result.current.addProduct({ name: '操作者テスト', sku: 'OP-001', categoryId: 'cat-food', minQuantity: 1, price: 100, costPrice: 50 });
+    });
+    const product = result.current.products.find(p => p.sku === 'OP-001')!;
+    act(() => { result.current.addLot(product.id, { lotNo: '20261231', quantity: 10 }); });
+
+    // 記録した端末の画面にはすぐ出る
+    expect(result.current.ledger[0].createdBy).toBe('tanaka@example.com');
+    // サーバーにも残る (サーバーは送られた値ではなく、自分が認証した操作者を記録する)
+    await waitFor(() => expect(server.ledger).toHaveLength(1));
+    expect(server.ledger[0].createdBy).toBe('tanaka@example.com');
+  });
+
+  it('操作者が分からない (Access を通らない・オフライン) ときは記録した人を入れない', async () => {
+    stubApi();
+    const { result } = renderHook(() => useInventory());
+    await waitFor(() => expect(result.current.products).toHaveLength(0));
+    expect(result.current.actor).toBe('');
+
+    act(() => {
+      result.current.addProduct({ name: '操作者なし', sku: 'OP-002', categoryId: 'cat-food', minQuantity: 1, price: 100, costPrice: 50 });
+    });
+    const product = result.current.products.find(p => p.sku === 'OP-002')!;
+    act(() => { result.current.addLot(product.id, { lotNo: '20261231', quantity: 10 }); });
+    expect(result.current.ledger[0]).not.toHaveProperty('createdBy');
+  });
+});
+
 describe('useInventory — disposeLots（一括廃棄）', () => {
   // 廃棄用に商品1件とロット2件 (10個 / 5個) を用意する
   const setup = () => {
